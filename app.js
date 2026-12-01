@@ -1,6 +1,6 @@
 // Kalo — suivi des calories, macros, poids et pas. Tout reste sur l'appareil.
 
-const APP_VERSION = '30';
+const APP_VERSION = '31';
 const RELAY_URL = 'https://kalo-relay.kalo-relay.workers.dev';
 const SDK_URL = 'https://cdn.jsdelivr.net/npm/@anthropic-ai/sdk@1.6.0/+esm';
 const MODEL = 'claude-opus-5-5';
@@ -1425,7 +1425,35 @@ let camStream = null, camOff = null;
 async function getCamera() {
   clearTimeout(camOff);
   if (camStream && camStream.getVideoTracks().some(t => t.readyState === 'live')) return camStream;
-  camStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+  const want = { width: { ideal: 1920 }, height: { ideal: 1080 } };
+  let saved = null; try { saved = localStorage.getItem('kalo-cam'); } catch {}
+  if (saved) {
+    try { camStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { deviceId: { exact: saved }, ...want } }); }
+    catch { saved = null; try { localStorage.removeItem('kalo-cam'); } catch {} }
+  }
+  if (!camStream) camStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, ...want } });
+  // iPhone Pro (13 Pro et plus récents) : la caméra principale ne fait pas la mise au point de près, le code-barres reste flou.
+  // La caméra « triple » de l'iPhone passe toute seule en mode macro quand on approche : on la prend si elle existe.
+  if (!saved) {
+    try {
+      const devs = await navigator.mediaDevices.enumerateDevices();
+      const tri = devs.find(d => d.kind === 'videoinput' && /triple/i.test(d.label));
+      const cur = camStream.getVideoTracks()[0]?.getSettings?.().deviceId;
+      if (tri && tri.deviceId && tri.deviceId !== cur) {
+        camStream.getTracks().forEach(t => t.stop());
+        camStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { deviceId: { exact: tri.deviceId }, ...want } });
+        try { localStorage.setItem('kalo-cam', tri.deviceId); } catch {}
+      }
+    } catch {
+      if (!camStream || !camStream.getVideoTracks().some(t => t.readyState === 'live'))
+        camStream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, ...want } });
+    }
+  }
+  // Caméra triple : le zoom 1 = ultra grand-angle. On se met à la vue normale (×2), la bascule macro reste automatique.
+  try {
+    const tr = camStream.getVideoTracks()[0], cap = tr.getCapabilities?.() || {};
+    if (/triple/i.test(tr.label) && cap.zoom && cap.zoom.min < 2 && cap.zoom.max >= 2) await tr.applyConstraints({ advanced: [{ zoom: 2 }] });
+  } catch {}
   return camStream;
 }
 function releaseCamera() {
